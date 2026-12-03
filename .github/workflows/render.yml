@@ -26,9 +26,10 @@ on:
           - Preview
 
 jobs:
-  render:
+  render-lite:
+    if: ${{ (inputs.look || 'both') == 'lite' || (inputs.look || 'both') == 'both' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 360
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -38,7 +39,6 @@ jobs:
           if [ ! -f package.json ]; then
             ZIP_FILE=$(ls -1 *.zip | head -n 1 || true)
             if [ -n "$ZIP_FILE" ]; then
-              echo "Unzipping $ZIP_FILE..."
               unzip -o "$ZIP_FILE"
             else
               echo "No package.json or .zip found!"
@@ -60,7 +60,6 @@ jobs:
         run: npx tsx --tsconfig src/videos/${VIDEO}/tsconfig.json src/engine/check/gates.ts
 
       - name: Render Lite MP4
-        if: ${{ (inputs.look || 'both') == 'lite' || (inputs.look || 'both') == 'both' }}
         env:
           VIDEO: ${{ inputs.video || '02_acoustic_kitty' }}
           REMOTION_LOOK: lite
@@ -68,8 +67,46 @@ jobs:
           mkdir -p out
           npx remotion render src/index.ts ${{ inputs.composition || 'Video' }} out/${VIDEO}_lite.mp4 --gl=swangle --timeout=120000 --concurrency=2
 
+      - name: Upload Lite MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: rendered-${{ inputs.video || '02_acoustic_kitty' }}-lite
+          path: out/*_lite.mp4
+
+  render-full:
+    if: ${{ (inputs.look || 'both') == 'full' || (inputs.look || 'both') == 'both' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unzip code if needed
+        run: |
+          if [ ! -f package.json ]; then
+            ZIP_FILE=$(ls -1 *.zip | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              unzip -o "$ZIP_FILE"
+            else
+              echo "No package.json or .zip found!"
+              exit 1
+            fi
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Run hard gates
+        env:
+          VIDEO: ${{ inputs.video || '02_acoustic_kitty' }}
+        run: npx tsx --tsconfig src/videos/${VIDEO}/tsconfig.json src/engine/check/gates.ts
+
       - name: Render Full MP4
-        if: ${{ (inputs.look || 'both') == 'full' || (inputs.look || 'both') == 'both' }}
         env:
           VIDEO: ${{ inputs.video || '02_acoustic_kitty' }}
           REMOTION_LOOK: full
@@ -77,8 +114,8 @@ jobs:
           mkdir -p out
           npx remotion render src/index.ts ${{ inputs.composition || 'Video' }} out/${VIDEO}_full.mp4 --gl=swangle --timeout=120000 --concurrency=2
 
-      - name: Upload rendered MP4s
+      - name: Upload Full MP4
         uses: actions/upload-artifact@v4
         with:
-          name: rendered-${{ inputs.video || '02_acoustic_kitty' }}
-          path: out/*.mp4
+          name: rendered-${{ inputs.video || '02_acoustic_kitty' }}-full
+          path: out/*_full.mp4
