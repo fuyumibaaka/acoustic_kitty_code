@@ -66,7 +66,7 @@ jobs:
           REMOTION_LOOK: lite
         run: |
           mkdir -p out
-          npx remotion render src/index.ts ${{ inputs.composition || 'Video' }} out/${VIDEO}_lite.mp4 --gl=swiftshader --timeout=120000 --concurrency=2
+          npx remotion render src/index.ts ${{ inputs.composition || 'Video' }} out/${VIDEO}_lite.mp4 --gl=swangle --timeout=120000 --concurrency=2
 
       - name: Render Full MP4
         if: ${{ (inputs.look || 'both') == 'full' || (inputs.look || 'both') == 'both' }}
@@ -75,11 +75,10 @@ jobs:
           REMOTION_LOOK: full
         run: |
           mkdir -p out
-          npx remotion render src/index.ts ${{ inputs.composition || 'Video' }} out/${VIDEO}_full.mp4 --gl=swiftshader --timeout=120000 --concurrency=2
+          npx remotion render src/index.ts ${{ inputs.composition || 'Video' }} out/${VIDEO}_full.mp4 --gl=swangle --timeout=120000 --concurrency=2
 
       - name: Upload rendered MP4s
         uses: actions/upload-artifact@v4
         with:
           name: rendered-${{ inputs.video || '02_acoustic_kitty' }}
           path: out/*.mp4
-          
