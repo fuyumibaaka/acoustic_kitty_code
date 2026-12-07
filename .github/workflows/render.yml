@@ -1,121 +1,171 @@
-name: Render Animated Short
+name: Render What If Gojo Descendant (1080x1920 Polyfork 3D)
 
 on:
   workflow_dispatch:
-    inputs:
-      video:
-        description: "Video folder in src/videos/"
-        required: true
-        default: "02_acoustic_kitty"
-      look:
-        description: "Light tier (lite, full, both)"
-        required: true
-        default: "both"
-        type: choice
-        options:
-          - both
-          - lite
-          - full
-      composition:
-        description: "Remotion composition (Video = 1080x1920, Preview = 540x960)"
-        required: true
-        default: "Video"
-        type: choice
-        options:
-          - Video
-          - Preview
+  push:
+    branches: [ main, master ]
 
 jobs:
-  render-lite:
-    if: ${{ (inputs.look || 'both') == 'lite' || (inputs.look || 'both') == 'both' }}
+  render-parts:
+    name: Render Part ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - part: "0"
+            range: "0-437"
+          - part: "1"
+            range: "438-874"
+          - part: "2"
+            range: "875-1312"
+          - part: "3"
+            range: "1313-1749"
+          - part: "4"
+            range: "1750-2187"
+          - part: "5"
+            range: "2188-2624"
+          - part: "6"
+            range: "2625-3061"
+          - part: "7"
+            range: "3062-3497"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip code if needed
+      - name: Auto-extract zip or locate project root
+        id: locate
         run: |
-          if [ ! -f package.json ]; then
-            ZIP_FILE=$(ls -1 *.zip | head -n 1 || true)
+          set -e
+          if [ ! -f "package.json" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
             if [ -n "$ZIP_FILE" ]; then
-              unzip -o "$ZIP_FILE"
-            else
-              echo "No package.json or .zip found!"
-              exit 1
+              echo "Found zip archive: $ZIP_FILE — extracting..."
+              mkdir -p _extracted
+              unzip -oq "$ZIP_FILE" -d _extracted
             fi
           fi
+          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
+          if [ -z "$PKG_PATH" ]; then
+            echo "::error::package.json tidak ditemukan! Pastikan file isi project atau gojo_github_actions_package.zip sudah di-upload."
+            ls -la
+            exit 1
+          fi
+          PROJ_DIR=$(dirname "$PKG_PATH")
+          echo "Resolved project directory: $PROJ_DIR"
+          echo "dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Setup Node.js
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install Chromium & Mesa software WebGL deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+            libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+            libgbm1 libpango-1.0-0 libcairo2 libgl1-mesa-dri libegl1 libgles2 \
+            libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
 
-      - name: Run hard gates
-        env:
-          VIDEO: ${{ inputs.video || '02_acoustic_kitty' }}
-        run: npx tsx --tsconfig src/videos/${VIDEO}/tsconfig.json src/engine/check/gates.ts
+      - name: Install npm dependencies
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: npm install --legacy-peer-deps
 
-      - name: Render Lite MP4
-        env:
-          VIDEO: ${{ inputs.video || '02_acoustic_kitty' }}
-          REMOTION_LOOK: lite
+      - name: Ensure Remotion Headless Chrome
+        working-directory: ${{ steps.locate.outputs.dir }}
+        run: npx remotion browser ensure
+
+      - name: Render video chunk ${{ matrix.part }} (frames ${{ matrix.range }})
+        working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           mkdir -p out
-          npx remotion render src/index.ts ${{ inputs.composition || 'Video' }} out/${VIDEO}_lite.mp4 --gl=swangle --timeout=120000 --concurrency=2
+          npx remotion render src/index.ts GojoDescendant out/part_${{ matrix.part }}.mp4 \
+            --frames=${{ matrix.range }} \
+            --gl=swangle \
+            --chromium-flags='{"enable-unsafe-swiftshader":true,"ignore-gpu-blocklist":true}' \
+            --muted \
+            --codec=h264 \
+            --crf=18 \
+            --pixel-format=yuv420p \
+            --jpeg-quality=90 \
+            --concurrency=2 \
+            --timeout=180000
 
-      - name: Upload Lite MP4
+      - name: Upload chunk ${{ matrix.part }}
         uses: actions/upload-artifact@v4
         with:
-          name: rendered-${{ inputs.video || '02_acoustic_kitty' }}-lite
-          path: out/*_lite.mp4
+          name: video-part-${{ matrix.part }}
+          path: ${{ steps.locate.outputs.dir }}/out/part_${{ matrix.part }}.mp4
+          retention-days: 3
 
-  render-full:
-    if: ${{ (inputs.look || 'both') == 'full' || (inputs.look || 'both') == 'both' }}
+  merge-final:
+    name: Stitch Final 1080x1920 MP4 + Master Audio
+    needs: render-parts
     runs-on: ubuntu-latest
-    timeout-minutes: 360
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unzip code if needed
+      - name: Auto-extract zip or locate project root
+        id: locate
         run: |
-          if [ ! -f package.json ]; then
-            ZIP_FILE=$(ls -1 *.zip | head -n 1 || true)
+          set -e
+          if [ ! -f "public/final_audio.mp3" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
             if [ -n "$ZIP_FILE" ]; then
-              unzip -o "$ZIP_FILE"
-            else
-              echo "No package.json or .zip found!"
-              exit 1
+              mkdir -p _extracted
+              unzip -oq "$ZIP_FILE" -d _extracted
             fi
           fi
+          AUDIO_PATH=$(find . -maxdepth 4 -path "*/public/final_audio.mp3" | head -n 1 || true)
+          if [ -z "$AUDIO_PATH" ]; then
+            echo "::error::public/final_audio.mp3 tidak ditemukan!"
+            exit 1
+          fi
+          echo "Resolved audio path: $AUDIO_PATH"
+          echo "audio=$AUDIO_PATH" >> "$GITHUB_OUTPUT"
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Download all 8 rendered chunks
+        uses: actions/download-artifact@v4
         with:
-          node-version: "22"
+          pattern: video-part-*
+          path: chunks
+          merge-multiple: true
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
-
-      - name: Run hard gates
-        env:
-          VIDEO: ${{ inputs.video || '02_acoustic_kitty' }}
-        run: npx tsx --tsconfig src/videos/${VIDEO}/tsconfig.json src/engine/check/gates.ts
-
-      - name: Render Full MP4
-        env:
-          VIDEO: ${{ inputs.video || '02_acoustic_kitty' }}
-          REMOTION_LOOK: full
+      - name: Install FFmpeg
         run: |
-          mkdir -p out
-          npx remotion render src/index.ts ${{ inputs.composition || 'Video' }} out/${VIDEO}_full.mp4 --gl=swangle --timeout=120000 --concurrency=2
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
 
-      - name: Upload Full MP4
+      - name: Concat chunks & mux unbroken master audio (VO + BGM + SFX)
+        run: |
+          ls -lh chunks/
+          printf "file '%s'\n" \
+            "$PWD/chunks/part_0.mp4" \
+            "$PWD/chunks/part_1.mp4" \
+            "$PWD/chunks/part_2.mp4" \
+            "$PWD/chunks/part_3.mp4" \
+            "$PWD/chunks/part_4.mp4" \
+            "$PWD/chunks/part_5.mp4" \
+            "$PWD/chunks/part_6.mp4" \
+            "$PWD/chunks/part_7.mp4" > concat.txt
+          mkdir -p final
+          ffmpeg -y -f concat -safe 0 -i concat.txt \
+            -i "${{ steps.locate.outputs.audio }}" \
+            -c:v copy \
+            -c:a aac -b:a 192k \
+            -movflags +faststart \
+            -shortest \
+            final/What_If_Gojo_Descendant_1080x1920.mp4
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 final/What_If_Gojo_Descendant_1080x1920.mp4
+
+      - name: Upload Final 1080x1920 MP4 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rendered-${{ inputs.video || '02_acoustic_kitty' }}-full
-          path: out/*_full.mp4
+          name: What_If_Gojo_Descendant_1080x1920
+          path: final/What_If_Gojo_Descendant_1080x1920.mp4
+          retention-days: 14
